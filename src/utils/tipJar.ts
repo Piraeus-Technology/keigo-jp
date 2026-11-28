@@ -59,8 +59,8 @@ function createTipSession() {
     attempts: new Map<string, TipAttempt>(),
     finishing: new Set<string>(),
     unfinishedMarkedTips: new Set<string>(),
+    failedMarkedTips: new Set<string>(),
     finished: new Set<string>(),
-    attentionNotified: new Set<string>(),
     playRequest: undefined as PlayRequest | undefined,
     onChange: undefined as (() => void) | undefined,
   };
@@ -115,9 +115,22 @@ function useTipJarController() {
     if (!iap) return;
 
     const session = tipSession;
-    const { attempts, finishing, unfinishedMarkedTips, finished, attentionNotified } = session;
+    const { attempts, finishing, unfinishedMarkedTips, failedMarkedTips, finished } = session;
     const isAndroid = Platform.OS === 'android';
     const codes = iap.ErrorCode;
+    // With expo-iap 6.6.0 / OpenIAP 4.3.0 these request errors rule out payment.
+    // Play: billing-unavailable, item-unavailable, developer-error, feature-not-supported
+    // (definitive billing responses), and sku-not-found (product lookup before launch).
+    // iPhone: iap-not-available, item-unavailable, developer-error, feature-not-supported
+    // (StoreKit restrictions or invalid requests), and sku-not-found (product lookup).
+    // Re-check both stores' error paths when upgrading expo-iap.
+    const certainRefusals = new Set([
+      isAndroid ? codes.BillingUnavailable : codes.IapNotAvailable,
+      codes.ItemUnavailable,
+      codes.DeveloperError,
+      codes.FeatureNotSupported,
+      codes.SkuNotFound,
+    ]);
     let mounted = true;
     let connected = false;
     let product: Product | null = null;
@@ -134,13 +147,10 @@ function useTipJarController() {
     let errorListener: ReturnType<typeof iap.purchaseErrorListener> | undefined;
     retainIapConnection();
 
-    const playBlocked = () => {
-      const request = session.playRequest;
-      // A marked receipt can arrive before the shared native promise drains.
-      return Boolean(request && (request.attempt.receiptReceived || request.expired));
-    };
-    const isUnavailable = () => productUnavailable || playBlocked() || unfinishedMarkedTips.size > 0;
-    const isBusy = () => Boolean(activeAttempt || session.playRequest);
+    const isUnavailable = () => failedMarkedTips.size > 0 ||
+      (unfinishedMarkedTips.size === 0 && (productUnavailable || session.playRequest?.expired === true));
+    // A marked receipt can finish before the shared Play promise drains.
+    const isBusy = () => Boolean(activeAttempt || session.playRequest || unfinishedMarkedTips.size > 0);
     const sync = () => {
       const unavailable = isUnavailable();
       setLoading(!unavailable && isBusy());
@@ -214,7 +224,7 @@ function useTipJarController() {
             if (finished.has(key)) return;
             finished.add(key);
             unfinishedMarkedTips.delete(key);
-            attentionNotified.delete(key);
+            failedMarkedTips.delete(key);
             if (attempt) {
               attempts.delete(attempt.token);
               if (mounted) Alert.alert('Thank You!', 'Your support means a lot and helps keep the app free for everyone.');
@@ -222,12 +232,14 @@ function useTipJarController() {
             session.onChange?.();
           }), FINISH_TIMEOUT_MS);
         } catch (error) {
-          if (!mounted || finished.has(key)) return;
-          checkConnection(error);
-          console.warn('Failed to finish tip transaction:', error);
-          if (attempt && !attentionNotified.has(key)) {
-            attentionNotified.add(key);
-            Alert.alert(
+          if (finished.has(key)) return;
+          if (mounted) {
+            checkConnection(error);
+            console.warn('Failed to finish tip transaction:', error);
+          }
+          if (attempt && !failedMarkedTips.has(key)) {
+            failedMarkedTips.add(key);
+            if (mounted) Alert.alert(
               'Purchase Needs Attention',
               'Your tip was received, but we could not finish the transaction. Please reopen the app later.',
             );
@@ -406,10 +418,7 @@ function useTipJarController() {
           attempts.delete(attempt.token);
           return;
         }
-        // Only alert for codes proven to occur before payment. In expo-iap
-        // 6.6.0 / OpenIAP 4.3.0, SkuNotFound is raised during product lookup
-        // before launch on both stores. Recheck this when upgrading expo-iap.
-        if (code === codes.SkuNotFound) {
+        if (code && certainRefusals.has(code)) {
           attempts.delete(attempt.token);
           if (wasActive) Alert.alert('Purchase Failed', 'Something went wrong. Please try again.');
           return;
