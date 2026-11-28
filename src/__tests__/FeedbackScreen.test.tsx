@@ -1,14 +1,33 @@
 import React from 'react';
-import { Alert, Platform } from 'react-native';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { ActivityIndicator, Alert, Platform } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
 import FeedbackScreen from '../screens/FeedbackScreen';
 import { resetLearningData } from '../utils/resetLearningData';
 
+const mockTipJar = jest.fn();
+
 jest.mock('@react-navigation/native', () => ({
+  useFocusEffect: jest.fn(),
   useNavigation: () => ({
     navigate: jest.fn(),
   }),
 }));
+
+jest.mock('../utils/tipJar', () => ({
+  useTipJar: () => mockTipJar(),
+}));
+
+beforeEach(() => {
+  mockTipJar.mockReturnValue({
+    products: [],
+    loading: false,
+    unavailable: false,
+    unsupported: false,
+    tip: jest.fn(),
+    retryIfUnavailable: jest.fn(),
+  });
+});
 
 jest.mock('expo-application', () => ({
   nativeApplicationVersion: '1.0.0',
@@ -127,6 +146,69 @@ describe('FeedbackScreen accessibility', () => {
       'accessibilityState',
       { disabled: false },
     );
+  });
+});
+
+describe('FeedbackScreen tip jar', () => {
+  const product = { id: 'keigojp_tip_small', displayPrice: '€1,19' };
+
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  test('shows the store price in the tip button and its accessible name and passes the SKU on tap', () => {
+    const tip = jest.fn();
+    mockTipJar.mockReturnValue({
+      products: [product],
+      loading: false,
+      unavailable: false,
+      unsupported: false,
+      tip,
+      retryIfUnavailable: jest.fn(),
+    });
+    render(<FeedbackScreen />);
+
+    const button = screen.getByRole('button', { name: `Leave a ${product.displayPrice} tip` });
+    expect(within(button).getByText(product.displayPrice, { exact: true })).toBeVisible();
+    fireEvent.press(button);
+    expect(tip).toHaveBeenCalledWith(product.id);
+  });
+
+  test('passes retryIfUnavailable to useFocusEffect', () => {
+    const { retryIfUnavailable } = mockTipJar();
+    render(<FeedbackScreen />);
+
+    expect(useFocusEffect).toHaveBeenCalledWith(retryIfUnavailable);
+  });
+
+  test('marks the tip button disabled and busy and shows a spinner while loading', () => {
+    mockTipJar.mockReturnValue({
+      products: [product],
+      loading: true,
+      unavailable: false,
+      unsupported: false,
+      tip: jest.fn(),
+      retryIfUnavailable: jest.fn(),
+    });
+    render(<FeedbackScreen />);
+
+    expect(screen.getByRole('button', { name: `Leave a ${product.displayPrice} tip`, busy: true })).toBeDisabled();
+    expect(screen.UNSAFE_queryAllByType(ActivityIndicator)).toHaveLength(1);
+  });
+
+  test.each([false, true])('shows the unavailable message and hides the loaded tip button (loading: %s)', loading => {
+    mockTipJar.mockReturnValue({
+      products: [product],
+      loading,
+      unavailable: true,
+      unsupported: false,
+      tip: jest.fn(),
+      retryIfUnavailable: jest.fn(),
+    });
+    render(<FeedbackScreen />);
+
+    expect(screen.getByText('Tip Jar is temporarily unavailable on this device right now.')).toBeVisible();
+    expect(screen.queryByRole('button', { name: /leave .* tip/i })).toBeNull();
   });
 });
 

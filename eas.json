@@ -32,6 +32,15 @@
         "ascAppId": "6787575609",
         "appleTeamId": "25MJJZZAWU"
       }
+    },
+    "internal": {
+      "android": {
+        "track": "internal"
+      },
+      "ios": {
+        "ascAppId": "6787575609",
+        "appleTeamId": "25MJJZZAWU"
+      }
     }
   }
 }

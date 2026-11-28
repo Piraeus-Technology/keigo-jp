@@ -22,6 +22,7 @@ import SpeechIndicator from './src/components/SpeechIndicator';
 import { useThemeStore } from './src/store/themeStore';
 import { useColors, fonts } from './src/utils/theme';
 import { getDetailHeaderTitle } from './src/utils/expressionDisplay';
+import { TipJarProvider } from './src/utils/tipJar';
 import type {
   SearchStackParamList,
   QuizStackParamList,
@@ -141,6 +142,7 @@ export default function App() {
           barStyle={isDark ? 'light-content' : 'dark-content'}
           backgroundColor={colors.bg}
         />
+        <TipJarProvider>
         <NavigationContainer theme={navTheme}>
           <Tab.Navigator
             id="MainTabs"
@@ -222,6 +224,7 @@ export default function App() {
             />
           </Tab.Navigator>
         </NavigationContainer>
+        </TipJarProvider>
         <SpeechIndicator />
       </SafeAreaProvider>
     </GestureHandlerRootView>

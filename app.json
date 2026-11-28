@@ -34,7 +34,8 @@
         "backgroundColor": "#FFFFFF"
       },
       "permissions": [
-        "android.permission.VIBRATE"
+        "android.permission.VIBRATE",
+        "com.android.vending.BILLING"
       ],
       "blockedPermissions": [
         "android.permission.READ_EXTERNAL_STORAGE",
@@ -45,6 +46,16 @@
     "web": {
       "favicon": "./assets/favicon.png"
     },
+    "plugins": [
+      [
+        "expo-iap",
+        {
+          "android": {
+            "store": "play"
+          }
+        }
+      ]
+    ],
     "extra": {
       "eas": {
         "projectId": "741d626b-0c42-48d4-915a-64e1b89fa3f9"
