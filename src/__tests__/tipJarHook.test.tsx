@@ -15,15 +15,12 @@ jest.mock('expo-iap', () => ({
   purchaseErrorListener: jest.fn(() => ({ remove: jest.fn() })),
   ErrorCode: {
     UserCancelled: 'user-cancelled',
-    DeferredPayment: 'deferred-payment',
-    Pending: 'pending',
+    SkuNotFound: 'sku-not-found',
     DuplicatePurchase: 'duplicate-purchase',
     ItemNotOwned: 'item-not-owned',
-    PurchaseVerificationFinished: 'purchase-verification-finished',
     AlreadyOwned: 'already-owned',
     NotPrepared: 'not-prepared',
     ServiceDisconnected: 'service-disconnected',
-    ServiceTimeout: 'service-timeout',
   },
 }));
 
@@ -78,7 +75,7 @@ afterEach(() => {
   __resetIapLifecycleForTests();
 });
 
-test('registers tip listeners before connecting, loads the tip SKU, ignores other products, and alerts on a purchase error', async () => {
+test('registers tip listeners before connecting, loads the tip SKU, and ignores receipts for other products', async () => {
   const { result } = await loadTipJar();
   expect(iap.purchaseUpdatedListener).toHaveBeenCalledTimes(1);
   expect(iap.purchaseUpdatedListener).toHaveBeenCalledWith(expect.any(Function), { dedupeTransactionIOS: false });
@@ -90,13 +87,9 @@ test('registers tip listeners before connecting, loads the tip SKU, ignores othe
 
   await act(async () => publish({ ...receipt('other'), productId: 'other_product' }));
   expect(iap.finishTransaction).not.toHaveBeenCalled();
-  iap.requestPurchase.mockRejectedValueOnce({ code: 'network-error' });
-  await act(async () => result.current.tip(sku));
-  expect(Alert.alert).toHaveBeenCalledWith('Purchase Failed', 'Something went wrong. Please try again.');
-  expect(result.current.loading).toBe(false);
 });
 
-test.each(['ios', 'android'] as const)('blocks repeat %s taps until the tip is finished and thanked', async platform => {
+test.each(['ios', 'android'] as const)('requests the tip SKU with a UUID on %s, blocks repeat taps until finished, and thanks once', async platform => {
   Platform.OS = platform;
   let resolveRequest!: (purchase: object) => void;
   let resolveFinish!: () => void;
@@ -109,20 +102,30 @@ test.each(['ios', 'android'] as const)('blocks repeat %s taps until the tip is f
     void result.current.tip(sku);
   });
   expect(iap.requestPurchase).toHaveBeenCalledTimes(1);
-  const purchase = receipt('held-finish-' + platform, requestMarker());
+  const marker = requestMarker();
+  expect(marker).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i);
+  expect(iap.requestPurchase).toHaveBeenCalledWith({
+    type: 'in-app',
+    request: {
+      apple: { sku, appAccountToken: marker },
+      google: { skus: [sku], obfuscatedAccountId: marker },
+    },
+  });
+  const purchase = receipt('held-finish-' + platform, marker);
   expect(result.current.loading).toBe(true);
 
   let finishing!: Promise<void>;
   await act(async () => { finishing = publish(purchase); });
   expect(iap.finishTransaction).toHaveBeenCalledWith({ purchase, isConsumable: true });
   await act(async () => { resolveRequest(purchase); await request; });
-  expect(result.current.loading).toBe(true);
+  expect(result.current.unavailable).toBe(true);
+  expect(result.current.loading).toBe(false);
   await act(async () => result.current.tip(sku));
   expect(iap.requestPurchase).toHaveBeenCalledTimes(1);
   expect(Alert.alert).not.toHaveBeenCalled();
 
   await act(async () => { resolveFinish(); await finishing; });
-  expect(result.current.loading).toBe(false);
+  expect(result.current.unavailable).toBe(false);
   expect(Alert.alert).toHaveBeenCalledTimes(1);
   expect(Alert.alert).toHaveBeenCalledWith('Thank You!', expect.any(String));
   expect(iap.finishTransaction).toHaveBeenCalledTimes(1);
@@ -140,22 +143,22 @@ test.each(['ios', 'android'] as const)('ends a %s cancellation quietly', async p
   expect(Alert.alert).not.toHaveBeenCalled();
 });
 
-test('alerts Purchase Failed for an ordinary Android store error', async () => {
-  Platform.OS = 'android';
+test.each(['android', 'ios'] as const)('alerts Purchase Failed for a %s SKU lookup refusal', async platform => {
+  Platform.OS = platform;
   const { result } = await loadTipJar();
-  iap.requestPurchase.mockRejectedValueOnce({ code: 'network-error' });
+  iap.requestPurchase.mockRejectedValueOnce({ code: 'sku-not-found' });
   await act(async () => result.current.tip(sku));
   expect(result.current.loading).toBe(false);
   expect(Alert.alert).toHaveBeenCalledTimes(1);
   expect(Alert.alert).toHaveBeenCalledWith('Purchase Failed', 'Something went wrong. Please try again.');
 });
 
-test('recovers quietly from an Android service timeout and thanks once for the later marked receipt', async () => {
+test.each(['network-error', 'service-timeout'])('reconciles an Android %s quietly and thanks once for the later marked receipt', async code => {
   Platform.OS = 'android';
   const { result } = await loadTipJar();
   let resolveSweep!: (purchases: object[]) => void;
   iap.getAvailablePurchases.mockImplementationOnce(() => new Promise(resolve => { resolveSweep = resolve; }));
-  iap.requestPurchase.mockRejectedValueOnce({ code: 'service-timeout' });
+  iap.requestPurchase.mockRejectedValueOnce({ code });
   await act(async () => result.current.tip(sku));
   expect(result.current.loading).toBe(false);
   expect(Alert.alert).not.toHaveBeenCalled();
@@ -167,6 +170,21 @@ test('recovers quietly from an Android service timeout and thanks once for the l
   expect(iap.finishTransaction).toHaveBeenCalledWith({ purchase, isConsumable: true });
   expect(Alert.alert).toHaveBeenCalledTimes(1);
   expect(Alert.alert).toHaveBeenCalledWith('Thank You!', expect.any(String));
+});
+
+test('sweeps unfinished iOS transactions without alerting after transaction-validation-failed', async () => {
+  Platform.OS = 'ios';
+  const { result } = await loadTipJar();
+  const queries = iap.getPendingTransactionsIOS.mock.calls.length;
+  const error = { code: 'transaction-validation-failed' };
+  iap.requestPurchase.mockRejectedValueOnce(error);
+  iap.getPendingTransactionsIOS.mockRejectedValueOnce(error);
+
+  await act(async () => result.current.tip(sku));
+
+  expect(iap.getPendingTransactionsIOS).toHaveBeenCalledTimes(queries + 1);
+  expect(iap.finishTransaction).not.toHaveBeenCalled();
+  expect(Alert.alert).not.toHaveBeenCalled();
 });
 
 test('keeps the Play button busy past two minutes and ends a later cancellation quietly', async () => {
@@ -233,7 +251,7 @@ test('applies the Play backstop despite a slow wall clock and recovers quietly a
   expect(iap.requestPurchase).toHaveBeenCalledTimes(2);
 });
 
-test('releases a stalled Play product reload and recovers on the next More focus', async () => {
+test('blocks purchase after a stalled Play product reload and reloads on retryIfUnavailable', async () => {
   Platform.OS = 'android';
   const { result } = await loadTipJar();
   jest.useFakeTimers();
@@ -252,7 +270,7 @@ test('releases a stalled Play product reload and recovers on the next More focus
   expect(result.current.unavailable).toBe(false);
 });
 
-test('retries a failed launch product load after More focuses while the sweep is running', async () => {
+test('retries a failed launch product load via retryIfUnavailable during a sweep', async () => {
   Platform.OS = 'android';
   let resolveSweep!: (purchases: object[]) => void;
   let resolveProduct!: (products: object[]) => void;
@@ -304,16 +322,16 @@ test('blocks new Play taps while a marked receipt waits behind an older receipt 
   await foreground();
   expect(iap.finishTransaction).toHaveBeenCalledTimes(1);
   expect(iap.finishTransaction).toHaveBeenCalledWith({ purchase: older, isConsumable: true });
-  expect(result.current.loading).toBe(true);
+  expect(result.current.unavailable).toBe(true);
   await act(async () => result.current.tip(sku));
   expect(iap.requestPurchase).toHaveBeenCalledTimes(1);
 
   await act(async () => finishOlder());
   expect(iap.finishTransaction).toHaveBeenCalledTimes(2);
   expect(iap.finishTransaction).toHaveBeenLastCalledWith({ purchase: marked, isConsumable: true });
-  expect(result.current.loading).toBe(true);
+  expect(result.current.unavailable).toBe(true);
   await act(async () => finishMarked());
-  expect(result.current.loading).toBe(false);
+  expect(result.current.unavailable).toBe(false);
   expect(Alert.alert).toHaveBeenCalledTimes(1);
   expect(Alert.alert).toHaveBeenCalledWith('Thank You!', expect.any(String));
 });
@@ -369,7 +387,6 @@ test('quietly returns on an empty Play result, reloads before the next purchase 
   iap.requestPurchase.mockResolvedValueOnce([]);
   await act(async () => result.current.tip(sku));
   const marker = requestMarker();
-  expect(iap.requestPurchase.mock.lastCall[0].request.google).toEqual({ skus: [sku], obfuscatedAccountId: expect.any(String) });
   expect(result.current.loading).toBe(false);
   expect(Alert.alert).not.toHaveBeenCalled();
 
@@ -430,7 +447,7 @@ test('finishes and thanks once when a Play disconnect event arrives during recov
   expect(Alert.alert).toHaveBeenCalledTimes(1);
 });
 
-test.each(['ios', 'android'] as const)('releases a stalled %s finish with one attention alert, then retries the receipt', async platform => {
+test.each(['ios', 'android'] as const)('blocks %s tips through a finish timeout, shows the reopen message, and restores tips after recovery', async platform => {
   Platform.OS = platform;
   const { result } = await loadTipJar();
   jest.useFakeTimers();
@@ -449,7 +466,7 @@ test.each(['ios', 'android'] as const)('releases a stalled %s finish with one at
 
   let firstFinish!: Promise<void>;
   await act(async () => { firstFinish = publish(purchase); });
-  expect(result.current.loading).toBe(true);
+  expect(result.current.unavailable).toBe(true);
   await act(async () => result.current.tip(sku));
   expect(iap.requestPurchase).toHaveBeenCalledTimes(1);
   expect(iap.finishTransaction).toHaveBeenCalledTimes(1);
@@ -457,25 +474,33 @@ test.each(['ios', 'android'] as const)('releases a stalled %s finish with one at
 
   await act(async () => { jest.advanceTimersByTime(120_000); await firstFinish; });
   expect(result.current.loading).toBe(false);
+  expect(result.current.unavailable).toBe(true);
+  await act(async () => result.current.tip(sku));
+  expect(iap.requestPurchase).toHaveBeenCalledTimes(1);
   expect(Alert.alert).toHaveBeenCalledTimes(1);
-  expect(Alert.alert).toHaveBeenCalledWith('Purchase Needs Attention', expect.stringContaining('Your tip was received'));
+  expect(Alert.alert).toHaveBeenCalledWith(
+    'Purchase Needs Attention',
+    'Your tip was received, but we could not finish the transaction. Please reopen the app later.',
+  );
 
   const query = platform === 'android' ? iap.getAvailablePurchases : iap.getPendingTransactionsIOS;
   query.mockResolvedValueOnce([purchase]);
   await foreground();
   expect(iap.finishTransaction).toHaveBeenCalledTimes(2);
   expect(iap.finishTransaction).toHaveBeenLastCalledWith({ purchase, isConsumable: true });
-  expect(result.current.loading).toBe(true);
+  expect(result.current.unavailable).toBe(true);
 
   // Exercise both completion orders, including an old success during a retry.
   const [first, second] = platform === 'ios' ? [resolveFirst, resolveRetry] : [resolveRetry, resolveFirst];
   await act(async () => first());
-  expect(result.current.loading).toBe(false);
+  expect(result.current.unavailable).toBe(false);
   expect(Alert.alert).toHaveBeenLastCalledWith('Thank You!', expect.any(String));
   await act(async () => second());
   await act(async () => publish(purchase));
   expect(iap.finishTransaction).toHaveBeenCalledTimes(2);
   expect(Alert.alert).toHaveBeenCalledTimes(2);
+  await act(async () => result.current.tip(sku));
+  expect(iap.requestPurchase).toHaveBeenCalledTimes(2);
 });
 
 test('retries ItemNotOwned while Play still reports the purchase', async () => {

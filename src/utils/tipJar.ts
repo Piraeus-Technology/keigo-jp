@@ -36,7 +36,8 @@ const STORE_STEP_TIMEOUT_MS = 30_000;
 const FINISH_TIMEOUT_MS = 120_000;
 const IOS_OUTCOME_TIMEOUT_MS = 120_000;
 // OpenIAP's PURCHASE_FLOW_TIMEOUT_MILLIS sets a 15-minute timer at Play flow
-// launch. If reconciliation finds no purchase at expiry, it reports service-timeout.
+// launch. At expiry it reports service-timeout if the ownership query finds no
+// matching purchase or could not run successfully.
 // Recheck the limit when upgrading expo-iap to keep this backstop longer.
 const PLAY_REQUEST_TIMEOUT_MS = 16 * 60_000;
 
@@ -56,7 +57,8 @@ interface PlayRequest {
 function createTipSession() {
   return {
     attempts: new Map<string, TipAttempt>(),
-    finishing: new Map<string, TipAttempt | undefined>(),
+    finishing: new Set<string>(),
+    unfinishedMarkedTips: new Set<string>(),
     finished: new Set<string>(),
     attentionNotified: new Set<string>(),
     playRequest: undefined as PlayRequest | undefined,
@@ -113,7 +115,7 @@ function useTipJarController() {
     if (!iap) return;
 
     const session = tipSession;
-    const { attempts, finishing, finished, attentionNotified } = session;
+    const { attempts, finishing, unfinishedMarkedTips, finished, attentionNotified } = session;
     const isAndroid = Platform.OS === 'android';
     const codes = iap.ErrorCode;
     let mounted = true;
@@ -137,11 +139,12 @@ function useTipJarController() {
       // A marked receipt can arrive before the shared native promise drains.
       return Boolean(request && (request.attempt.receiptReceived || request.expired));
     };
-    const isFinishingMarkedTip = () => Array.from(finishing).some(([key, attempt]) => attempt && !finished.has(key));
-    const isBusy = () => Boolean(activeAttempt || (session.playRequest && !playBlocked()) || isFinishingMarkedTip());
+    const isUnavailable = () => productUnavailable || playBlocked() || unfinishedMarkedTips.size > 0;
+    const isBusy = () => Boolean(activeAttempt || session.playRequest);
     const sync = () => {
-      setLoading(isBusy());
-      setUnavailable(productUnavailable || playBlocked());
+      const unavailable = isUnavailable();
+      setLoading(!unavailable && isBusy());
+      setUnavailable(unavailable);
     };
     session.onChange = sync;
     sync();
@@ -194,8 +197,10 @@ function useTipJarController() {
       const key = getTipTransactionKey(purchase, Platform.OS);
       if (!key || finished.has(key) || finishing.has(key)) return;
 
-      finishing.set(key, attempt);
+      finishing.add(key);
       if (attempt) {
+        // Keep checkout blocked even when a finish attempt fails or times out.
+        unfinishedMarkedTips.add(key);
         markedReceiptCount += 1;
         attempt.receiptReceived = true;
         settle(attempt);
@@ -208,6 +213,7 @@ function useTipJarController() {
           await withStoreTimeout(finishTip(purchase, key).then(() => {
             if (finished.has(key)) return;
             finished.add(key);
+            unfinishedMarkedTips.delete(key);
             attentionNotified.delete(key);
             if (attempt) {
               attempts.delete(attempt.token);
@@ -223,7 +229,7 @@ function useTipJarController() {
             attentionNotified.add(key);
             Alert.alert(
               'Purchase Needs Attention',
-              'Your tip was received, but we could not finish the transaction. Please reopen the app or try again later.',
+              'Your tip was received, but we could not finish the transaction. Please reopen the app later.',
             );
           }
         } finally {
@@ -385,30 +391,37 @@ function useTipJarController() {
       error: Partial<ExpoPurchaseError> | undefined,
       attempt?: TipAttempt,
       wasActive = false,
-      playExpired = false,
     ) {
       if (!mounted) return;
       checkConnection(error);
       const code = error?.code;
-      if (attempt && isAndroid && (playExpired || code === codes.ServiceDisconnected || code === codes.ServiceTimeout)) {
-        // The request may already have charged. Keep its marker for recovery.
-        refresh();
+      const matchesTip = !error?.productId || error.productId === TIP_SKU;
+      if (!attempt) {
+        // Store error events have no marker and cannot settle a specific request.
+        if (matchesTip && (code === codes.AlreadyOwned || code === codes.ItemNotOwned || code === codes.DuplicatePurchase)) refresh();
         return;
       }
-      if (error?.productId && error.productId !== TIP_SKU) return;
-      const retryable = code === codes.AlreadyOwned || code === codes.ItemNotOwned || code === codes.DuplicatePurchase;
-      if (retryable) refresh();
-      // Store error events have no attempt marker. Only a rejection from a
-      // specific request can settle that request.
-      if (!attempt || !wasActive || attempt.receiptReceived) return;
-      if (retryable || code === codes.DeferredPayment || code === codes.Pending) return;
-      attempts.delete(attempt.token);
-      if (code === codes.UserCancelled || code === codes.PurchaseVerificationFinished) return;
-      Alert.alert('Purchase Failed', 'Something went wrong. Please try again.');
+      if (matchesTip && !attempt.receiptReceived) {
+        if (code === codes.UserCancelled) {
+          attempts.delete(attempt.token);
+          return;
+        }
+        // Only alert for codes proven to occur before payment. In expo-iap
+        // 6.6.0 / OpenIAP 4.3.0, SkuNotFound is raised during product lookup
+        // before launch on both stores. Recheck this when upgrading expo-iap.
+        if (code === codes.SkuNotFound) {
+          attempts.delete(attempt.token);
+          if (wasActive) Alert.alert('Purchase Failed', 'Something went wrong. Please try again.');
+          return;
+        }
+      }
+      // The request may already have charged. Keep its marker for recovery.
+      if (isAndroid) refresh();
+      else sweepPurchases();
     }
 
     const tip = async (sku: string) => {
-      if (!product || productUnavailable || sku !== TIP_SKU || session.playRequest || isBusy()) return;
+      if (!product || sku !== TIP_SKU || isUnavailable() || isBusy()) return;
       const token = createAttemptToken();
       const attempt: TipAttempt = { token, receiptReceived: false };
       activeAttempt = attempt;
@@ -418,7 +431,7 @@ function useTipJarController() {
         const receiptsBeforePreparation = markedReceiptCount;
         const ready = await preparePurchase();
         if (!mounted) return;
-        if (!ready || markedReceiptCount !== receiptsBeforePreparation || isFinishingMarkedTip()) {
+        if (!ready || markedReceiptCount !== receiptsBeforePreparation || isUnavailable()) {
           settle(attempt);
           return;
         }
@@ -460,7 +473,7 @@ function useTipJarController() {
         const playRequest = session.playRequest?.attempt === attempt ? session.playRequest : undefined;
         const wasActive = activeAttempt === attempt || Boolean(playRequest);
         releaseRequest();
-        handlePurchaseError(error as ExpoPurchaseError | undefined, attempt, wasActive, playRequest?.expired);
+        handlePurchaseError(error as ExpoPurchaseError | undefined, attempt, wasActive);
         return;
       }
       const purchases = Array.isArray(result) ? result : result ? [result] : [];
@@ -481,14 +494,14 @@ function useTipJarController() {
 
     handlers.current = {
       tip,
-      retryIfUnavailable: () => { if (!connected || needsProduct || playBlocked()) refresh(true); },
+      retryIfUnavailable: () => { if (!connected || needsProduct || isUnavailable()) refresh(true); },
     };
     refresh();
     const appState = AppState.addEventListener('change', state => {
       if (state !== 'active') return;
       if (activeAttempt?.deadline && activeAttempt.deadline <= Date.now()) settle(activeAttempt);
       sync();
-      refresh(productUnavailable || playBlocked());
+      refresh(isUnavailable());
     });
 
     return () => {

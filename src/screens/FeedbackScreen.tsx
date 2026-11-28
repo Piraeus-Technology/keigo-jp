@@ -214,7 +214,7 @@ export default function FeedbackScreen() {
         {(products.length > 0 || tipUnavailable) && (
           <>
             <Text style={[styles.sectionTitle, { color: colors.textSecondary, marginTop: spacing.lg }]}>Tip Jar</Text>
-            {products.length > 0 && (!tipUnavailable || tipLoading) ? (
+            {products.length > 0 && !tipUnavailable ? (
               <>
                 <Text style={[styles.tipDescription, { color: colors.textSecondary }]}>
                   KeiGo JP is free with no ads. If you find it helpful, consider leaving a tip!
