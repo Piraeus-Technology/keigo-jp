@@ -25,6 +25,7 @@
     "expo-application": "~7.0.8",
     "expo-font": "~14.0.11",
     "expo-haptics": "~15.0.8",
+    "expo-iap": "6.6.0",
     "expo-speech": "~14.0.8",
     "expo-splash-screen": "~31.0.13",
     "expo-status-bar": "~3.0.9",
