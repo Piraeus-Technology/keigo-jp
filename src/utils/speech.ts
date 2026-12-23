@@ -1,4 +1,9 @@
+import { Platform } from 'react-native';
 import * as Speech from 'expo-speech';
+
+// expo-speech 58 on Android accepts a bare language only. Given 'ja-JP' it falls
+// back to the phone's own language and reads the Japanese with the wrong voice.
+const speechLanguage = () => (Platform.OS === 'android' ? 'ja' : 'ja-JP');
 
 let speechToken = 0;
 
@@ -80,7 +85,7 @@ export function speak(text: string) {
     .then(() => {
       if (token !== speechToken) return;
       Speech.speak(text, {
-        language: 'ja-JP',
+        language: speechLanguage(),
         rate: 0.85,
         onStart: () => {
           if (token === speechToken) emitPlaybackStart();
