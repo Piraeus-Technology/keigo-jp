@@ -13,7 +13,7 @@ module.exports = defineConfig([
     },
   },
   {
-    files: ['jest.setup.ui.js'],
+    files: ['jest.setup.ui.js', 'jest.setup.reanimated.js'],
     languageOptions: {
       globals: { jest: 'readonly', require: 'readonly', module: 'readonly' },
     },

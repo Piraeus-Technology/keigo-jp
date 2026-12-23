@@ -1,9 +1,9 @@
 import React, { useEffect, useCallback } from 'react';
 import { NavigationContainer, DefaultTheme, DarkTheme } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
-import { createNativeStackNavigator } from '@react-navigation/native-stack';
+import { createNativeStackNavigator, type NativeStackNavigationOptions } from '@react-navigation/native-stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
-import { StatusBar } from 'react-native';
+import { Platform, StatusBar } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { initialWindowMetrics, SafeAreaProvider } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -38,8 +38,9 @@ const FlashcardStack = createNativeStackNavigator<FlashcardStackParamList>();
 const MoreStack = createNativeStackNavigator<MoreStackParamList>();
 const Tab = createBottomTabNavigator();
 
-function useStackScreenOptions() {
+function useStackScreenOptions(): NativeStackNavigationOptions {
   const colors = useColors();
+  const isDark = useThemeStore((state) => state.isDark);
   return {
     headerStyle: { backgroundColor: colors.bg },
     headerTintColor: colors.primary,
@@ -50,6 +51,9 @@ function useStackScreenOptions() {
     headerTitleAlign: 'center' as const,
     headerShadowVisible: false,
     contentStyle: { backgroundColor: colors.bg },
+    // iOS takes the status bar style from the screen on show. Left unset it
+    // follows the phone's theme, not the app's own Dark Mode switch.
+    ...(Platform.OS === 'ios' && { statusBarStyle: isDark ? 'light' : 'dark' }),
   };
 }
 
@@ -138,10 +142,9 @@ export default function App() {
   return (
     <GestureHandlerRootView style={{ flex: 1 }} onLayout={onLayoutRootView}>
       <SafeAreaProvider initialMetrics={initialWindowMetrics}>
-        <StatusBar
-          barStyle={isDark ? 'light-content' : 'dark-content'}
-          backgroundColor={colors.bg}
-        />
+        {/* On iOS the native stacks set this too, in useStackScreenOptions. This
+            covers the Guide tab, which has no native stack. */}
+        <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
         <TipJarProvider>
         <NavigationContainer theme={navTheme}>
           <Tab.Navigator

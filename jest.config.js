@@ -10,12 +10,11 @@ module.exports = {
     {
       displayName: 'ui',
       preset: 'jest-expo',
+      resolver: 'react-native-reanimated/jest/resolver',
       roots: ['<rootDir>/src'],
       testMatch: ['**/__tests__/**/*.test.tsx'],
-      setupFiles: ['<rootDir>/jest.setup.ui.js'],
-      transformIgnorePatterns: [
-        'node_modules/(?!((jest-)?react-native|@react-native(-community)?)/|expo(nent)?|@expo(nent)?/.*|react-navigation|@react-navigation/.*|react-native-svg)',
-      ],
+      setupFiles: ['react-native-gesture-handler/jestSetup.js', '<rootDir>/jest.setup.ui.js'],
+      setupFilesAfterEnv: ['<rootDir>/jest.setup.reanimated.js'],
     },
   ],
 };

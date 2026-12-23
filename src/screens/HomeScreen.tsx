@@ -6,10 +6,10 @@ import {
   FlatList,
   TouchableOpacity,
   StyleSheet,
-  Animated,
   ScrollView,
 } from 'react-native';
-import { Swipeable } from 'react-native-gesture-handler';
+import ReanimatedSwipeable from 'react-native-gesture-handler/ReanimatedSwipeable';
+import Animated, { Extrapolation, interpolate, useAnimatedStyle, type SharedValue } from 'react-native-reanimated';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useNavigation } from '@react-navigation/native';
@@ -35,6 +35,28 @@ function getItemOfTheDay(date: Date): { key: string; data: VerbData; type: 'verb
   const dayIndex = getDailyItemIndex(date, verbEntries.length);
   const [key, data] = verbEntries[dayIndex];
   return { key, data, type: 'verb' };
+}
+
+function DeleteAction({ translation }: { translation: SharedValue<number> }) {
+  const panelStyle = useAnimatedStyle(() => ({
+    opacity: translation.value < 0 ? 1 : 0,
+  }));
+  const iconStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: interpolate(translation.value, [-80, 0], [1, 0.5], Extrapolation.CLAMP) }],
+  }));
+
+  return (
+    <Animated.View
+      style={[styles.deleteAction, panelStyle]}
+      pointerEvents="none"
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+    >
+      <Animated.View style={iconStyle}>
+        <Ionicons name="trash-outline" size={20} color="#fff" />
+      </Animated.View>
+    </Animated.View>
+  );
 }
 
 export default function HomeScreen() {
@@ -79,24 +101,6 @@ export default function HomeScreen() {
     basic: { bg: colors.basicTag, text: colors.basicTagText },
     intermediate: { bg: colors.intermediateTag, text: colors.intermediateTagText },
     advanced: { bg: colors.advancedTag, text: colors.advancedTagText },
-  };
-
-  const renderDeleteAction = (
-    _progress: Animated.AnimatedInterpolation<number>,
-    dragX: Animated.AnimatedInterpolation<number>,
-  ) => {
-    const scale = dragX.interpolate({
-      inputRange: [-80, 0],
-      outputRange: [1, 0.5],
-      extrapolate: 'clamp',
-    });
-    return (
-      <View style={styles.deleteAction}>
-        <Animated.View style={{ transform: [{ scale }] }}>
-          <Ionicons name="trash-outline" size={20} color="#fff" />
-        </Animated.View>
-      </View>
-    );
   };
 
   const renderSearchItem = ({ item }: { item: SearchResult }) => {
@@ -153,9 +157,9 @@ export default function HomeScreen() {
     };
 
     return (
-      <Swipeable
+      <ReanimatedSwipeable
         key={key + listType}
-        renderRightActions={renderDeleteAction}
+        renderRightActions={(_progress, translation) => <DeleteAction translation={translation} />}
         onSwipeableOpen={handleSwipeDelete}
         overshootRight={false}
       >
@@ -180,7 +184,7 @@ export default function HomeScreen() {
             <Ionicons name="chevron-forward" size={16} color={colors.textMuted} style={{ marginLeft: 8 }} />
           )}
         </TouchableOpacity>
-      </Swipeable>
+      </ReanimatedSwipeable>
     );
   };
 

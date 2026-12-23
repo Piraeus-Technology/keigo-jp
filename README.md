@@ -7,7 +7,7 @@ practice statistics. Learning data and preferences stay in device storage.
 
 ## Development
 
-The app targets Expo SDK 54 and Node 24. Install dependencies and run the
+The app targets Expo SDK 58 and Node 24. Install dependencies and run the
 validation suite with:
 
 ```sh

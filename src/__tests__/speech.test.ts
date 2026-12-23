@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import * as Speech from 'expo-speech';
 import {
   onSpeechEnd,
@@ -7,6 +8,7 @@ import {
   stopSpeech,
 } from '../utils/speech';
 
+jest.mock('react-native', () => ({ Platform: { OS: 'ios' } }));
 jest.mock('expo-speech', () => ({
   isSpeakingAsync: jest.fn(() => Promise.resolve(false)),
   speak: jest.fn(),
@@ -50,6 +52,17 @@ describe('speech lifecycle', () => {
     unsubStart();
     unsubPlayback();
     unsubEnd();
+  });
+
+  test.each([
+    ['ios', 'ja-JP'],
+    ['android', 'ja'],
+  ] as const)('asks %s for a Japanese voice as %s', async (os, language) => {
+    const platform = jest.replaceProperty(Platform, 'OS', os);
+    speak('いらっしゃいます');
+    await flushSpeechStart();
+    expect(latestSpeechOptions().language).toBe(language);
+    platform.restore();
   });
 
   test('suppresses stale completion callbacks after a newer request', async () => {
